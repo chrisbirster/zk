@@ -127,8 +127,8 @@ by the standalone CLI. It supplies a small adapter from its own state to
 routes directly to that branch. This dispatch is implemented in the example
 host. The standard install only installs `zk`.
 
-The [package manifest](build.zig.zon) pins a
-[Thrawn build compatibility commit](https://github.com/chrisbirster/thrawn/commit/2bf2d96f2269535295b42a75975a1ae10dd2509d)
+The [package manifest](build.zig.zon) pins
+[Thrawn v0.3.0](https://github.com/chrisbirster/thrawn/releases/tag/v0.3.0)
 and the SQLite 3.54.1 amalgamation. Both are checked by content hash.
 `zig build test` runs unit tests and isolated shell tests of the standalone CLI,
 the nested host command and the symlink entry point. The tests use temporary

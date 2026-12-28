@@ -1,0 +1,17 @@
+.{
+    .name = .zk,
+    .version = "0.1.0-dev",
+    .fingerprint = 0x4e693b5379f4b0ca,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .thrawn = .{
+            .url = "https://github.com/chrisbirster/thrawn/archive/2bf2d96f2269535295b42a75975a1ae10dd2509d.tar.gz",
+            .hash = "thrawn-0.3.0-dev-8rln6XfiAQBTe2YX6enfTrP0buIP5BVzqSCWv_UkHd1X",
+        },
+        .sqlite = .{
+            .url = "https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip",
+            .hash = "N-V-__8AAETTsABEodUZZFAyfdAm9hEyqBXuLw9pRSO0vFh9",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "examples", "tests", "README.md" },
+}

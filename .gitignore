@@ -1,0 +1,7 @@
+.zig-cache/
+zig-cache/
+zig-out/
+zig-pkg/
+.zk/
+*.sqlite*
+.DS_Store

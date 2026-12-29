@@ -6,6 +6,13 @@ on:
         description: Version from build.zig.zon without the leading v
         required: true
         type: string
+      macos:
+        description: Mac runner for native testing and cross-compilation
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-latest
+        required: true
 permissions:
   contents: read
 concurrency:
@@ -23,9 +30,9 @@ jobs:
           - os: ubuntu-latest
             native: x86_64-linux-musl
             cross: aarch64-linux-musl
-          - os: macos-15
-            native: aarch64-macos
-            cross: x86_64-macos
+          - os: ${{ inputs.macos }}
+            native: ${{ inputs.macos == 'macos-15-intel' && 'x86_64-macos' || 'aarch64-macos' }}
+            cross: ${{ inputs.macos == 'macos-15-intel' && 'aarch64-macos' || 'x86_64-macos' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:

@@ -14,6 +14,18 @@ The index contains a copy of your text. Exclude `.zk/` from sync and backups.
 Check `type -a zk` first. Several tools use this executable name. Choose one
 installation method and check `zk --version` before using a real vault.
 
+### Homebrew
+
+Use the fully qualified name to select this project. The tap installs a
+prebuilt binary plus Bash, Zsh and Fish completions.
+
+```sh
+brew tap chrisbirster/zk https://github.com/chrisbirster/zk
+brew install chrisbirster/zk/zk
+zk --version
+zk doctor --fix
+```
+
 ### Release archive
 
 Get an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/chrisbirster/zk/releases).
@@ -42,11 +54,18 @@ The integration tests also need Git and Bash.
 git clone https://github.com/chrisbirster/zk.git
 cd zk
 zig build test
-zig build -Doptimize=small --prefix "$HOME/.local"
+zig build -Doptimize=small
+mkdir -p "$HOME/.local/bin"
+if [ ! -e "$HOME/.local/bin/zk" ] && [ ! -L "$HOME/.local/bin/zk" ]; then
+  install -m 755 zig-out/bin/zk "$HOME/.local/bin/zk"
+fi
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
 ## First two notes
+
+Start in an empty vault. To experiment, set `ZK_VAULT` to a separate absolute
+directory before running these commands.
 
 ```sh
 zk doctor --fix
@@ -69,8 +88,7 @@ zk show "$idea"
 zk suggest "$idea"
 ```
 
-Try this in an empty vault. Set `ZK_VAULT` to a separate absolute directory
-to experiment. To keep writing, use `zk open "$idea"`.
+To keep writing, use `zk open "$idea"`.
 
 ## Capture and navigation
 

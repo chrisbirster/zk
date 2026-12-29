@@ -160,7 +160,22 @@ pub const command = mount(Init, identity);
 
 pub fn run(init: Init) !u8 {
     var state = init;
-    return th.runWithOptions(init, &command, .{ .state = &state, .resolve = .{ .help_tokens = .{ .command = null } } });
+    return runWithOptions(init, &command, .{ .state = &state, .resolve = .{ .help_tokens = .{ .command = null } } });
+}
+
+/// Honor the current file offset when several commands share a redirect.
+/// Use the same Thrawn parser, command tree and handlers for embedded hosts.
+pub fn runWithOptions(init: Init, tree: *const th.Command, options: th.RunOptions) !u8 {
+    const arena = init.arena.allocator();
+    const argv = try init.minimal.args.toSlice(arena);
+    var out: [4096]u8 = undefined;
+    var err: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &out);
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &err);
+    const code = try th.runArgsWithOptions(arena, tree, if (argv.len > 1) argv[1..] else &.{}, &stdout.interface, &stderr.interface, options);
+    try stdout.interface.flush();
+    try stderr.interface.flush();
+    return code;
 }
 
 fn execute(ctx: *th.Context, init: Init, action: Action) !void {
@@ -225,10 +240,13 @@ fn execute(ctx: *th.Context, init: Init, action: Action) !void {
     errdefer if (!std.mem.eql(u8, db.message(), "not an error")) {
         ctx.printError("SQLite: {s}\n", .{db.message()}) catch {};
     };
-    const changed = if (inspect) 0 else try index.sync(ctx, db, io, vault, ctx.hasOption("rebuild"));
+    const changed = if (inspect) 0 else try index.sync(ctx, db, io, vault, fix or ctx.hasOption("rebuild"));
     switch (action) {
         .doctor => {
-            try index.check(db);
+            index.check(db) catch |err| {
+                if (err == error.InconsistentIndex) try ctx.printError("Index entries disagree. Run zk index --rebuild.\n", .{});
+                return err;
+            };
             // A read-only doctor checks current Markdown even if the disk
             // index predates the last edit. Never update the vault on inspection.
             const live = if (inspect) try Db.open(":memory:", false) else db;
@@ -269,5 +287,6 @@ test {
     _ = @import("note.zig");
     _ = @import("search.zig");
     _ = @import("new.zig");
+    _ = @import("index_test.zig");
     try th.validation.validate(&command);
 }

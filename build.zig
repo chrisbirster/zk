@@ -33,12 +33,19 @@ pub fn build(b: *std.Build) void {
 
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zk }));
     const test_step = b.step("test", "Run unit and isolated CLI tests");
-    test_step.dependOn(&tests.step);
-    for ([_][]const u8{ "smoke", "navigation", "discovery", "transfer", "workflow" }) |suite| {
+    const unit_step = b.step("test-unit", "Run Zig and SQLite tests");
+    const integration_step = b.step("test-integration", "Run isolated CLI and embedded host tests");
+    unit_step.dependOn(&tests.step);
+    test_step.dependOn(unit_step);
+    test_step.dependOn(integration_step);
+    // The release script uses the same list to check optimized binaries.
+    var suites = std.mem.tokenizeAny(u8, @embedFile("tests/standalone.txt"), "\r\n");
+    while (suites.next()) |suite| {
         const check = b.addSystemCommand(&.{"sh"});
+        check.step.name = b.fmt("integration {s}", .{suite});
         check.addFileArg(b.path(b.fmt("tests/{s}.sh", .{suite})));
         check.addArtifactArg(exe);
-        test_step.dependOn(&check.step);
+        integration_step.dependOn(&check.step);
     }
 
     const toolbox = b.addExecutable(.{
@@ -54,7 +61,8 @@ pub fn build(b: *std.Build) void {
     demo.addPassthruArgs();
     b.step("toolbox", "Run an example Thrawn host with a zk branch").dependOn(&demo.step);
     const check = b.addSystemCommand(&.{"sh"});
+    check.step.name = "integration toolbox";
     check.addFileArg(b.path("tests/toolbox.sh"));
     check.addArtifactArg(toolbox);
-    test_step.dependOn(&check.step);
+    integration_step.dependOn(&check.step);
 }

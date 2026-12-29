@@ -262,3 +262,67 @@ pub fn run(ctx: *th.Context, init: std.process.Init, vault: Text) !void {
     }
     try ctx.print("{s} complete, {d} files copied.\n", .{ action, count });
 }
+
+test "transfer roots compare whole path components including same, parent and root" {
+    const expect = std.testing.expect;
+    try expect(within("/vault", "/vault"));
+    try expect(within("/vault/sub/note.md", "/vault"));
+    try expect(within("/vault", "/"));
+    try expect(!within("/vault-copy", "/vault"));
+    try expect(!within("/vault", "/vault/sub"));
+}
+
+test "collection sorts relative paths for reproducible manifests and skips hidden trees" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try tmp.dir.createDirPath(io, "nested/.cache");
+    for ([_]Text{ "z.md", "nested/.cache/secret.md", "nested/m.MD", "a.bin", "nested/.draft.md" }) |name|
+        try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
+    try tmp.dir.symLink(io, "nested", "shortcut", .{ .is_directory = true });
+    const all = try collect(arena.allocator(), io, tmp.dir, false);
+    try std.testing.expectEqual(3, all.items.len);
+    for (all.items, [_]Text{ "a.bin", "nested/m.MD", "z.md" }) |actual, expected|
+        try std.testing.expectEqualStrings(expected, actual);
+    const notes = try collect(arena.allocator(), io, tmp.dir, true);
+    try std.testing.expectEqual(2, notes.items.len);
+    for (notes.items, all.items[1..]) |actual, expected|
+        try std.testing.expectEqualStrings(expected, actual);
+}
+
+test "staging preserves bytes and hashes across buffer boundaries without clobbering" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const stage = try tmp.dir.createDirPathOpen(io, ".stage", .{});
+    defer stage.close(io);
+    const name = "part\n2.bin";
+    const bytes = try std.testing.allocator.alloc(u8, 2 * 65536 + 1);
+    defer std.testing.allocator.free(bytes);
+    for (bytes, 0..) |*byte, i| byte.* = @intCast(i % 251);
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+    var expected: [32]u8 = undefined;
+    Sha256.hash(bytes, &expected, .{});
+    const digest = try stageFile(io, tmp.dir, stage, name, true);
+    try std.testing.expectEqualSlices(u8, &expected, &digest);
+    try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "changed" });
+    try std.testing.expectError(error.PathAlreadyExists, stageFile(io, tmp.dir, stage, name, true));
+    const copy = try stage.readFileAlloc(io, name, std.testing.allocator, .limited(bytes.len + 1));
+    defer std.testing.allocator.free(copy);
+    try std.testing.expectEqualSlices(u8, bytes, copy);
+    try std.testing.expectEqual(0o600, (try stage.statFile(io, name, .{})).permissions.toMode() & 0o777);
+}
+
+test "import preflight treats dangling links and directories as occupied destinations" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.symLink(io, "absent", "dangling.md", .{});
+    try tmp.dir.createDir(io, "folder.md", private_dir);
+    try std.testing.expectError(error.PathAlreadyExists, checkVacant(io, tmp.dir, "dangling.md"));
+    try std.testing.expectError(error.PathAlreadyExists, checkVacant(io, tmp.dir, "folder.md"));
+    try checkVacant(io, tmp.dir, "new/file.md");
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "new", .{}));
+}

@@ -95,7 +95,7 @@ To keep writing, use `zk open "$idea"`.
 | Command | What it does |
 | --- | --- |
 | `zk doctor` | Check the installation and index, then scan Markdown for broken links without updating the vault. |
-| `zk doctor --fix` | Create missing directories and refresh the index. Warnings about PATH and broken links are informational. |
+| `zk doctor --fix` | Create missing directories and rebuild the index from Markdown. Warnings about PATH and broken links are informational. |
 | `zk new` | Create a private timestamped Markdown file with a random permanent ID. Accepts `--title`, `--tags`, `--type` and `--no-edit`. |
 | `zk open ID` / `zk show ID` | Edit the note or print its entire Markdown file. |
 | `zk link FROM TO` | Append one wiki link to the source note. Repeating the same link leaves the file unchanged. |
@@ -285,7 +285,28 @@ host. The standard install only installs `zk`.
 The [package manifest](build.zig.zon) pins
 [Thrawn v0.3.0](https://github.com/chrisbirster/thrawn/releases/tag/v0.3.0)
 and the SQLite 3.54.1 amalgamation. Both are checked by content hash.
-`zig build test` runs unit tests and isolated shell tests of the standalone CLI,
-the nested host command, transfers, discovery, settings, Git and the symlink
-entry point. The tests use temporary
-homes and vaults.
+
+## Running the tests
+
+Run from the repository root using Zig 0.17.1. The CLI suites require a
+POSIX shell, Bash and Git. They use temporary homes and vaults. Git commits
+stay in a temporary repository.
+
+```sh
+zig build test-unit --summary all
+zig build test-integration --summary all
+zig build test --summary all
+zig build test -Doptimize=small --summary all
+```
+
+The Zig tests exercise parsing, search, recommendations, link edits and
+SQLite transactions. They include a failed schema upgrade followed by a
+successful retry. The integration tests run the real commands, including
+concurrent note creation, rebuilding after index loss, restoring attachments,
+and comparing results through the standalone and embedded CLIs.
+
+To reproduce a single suite, build the CLI with `zig build` and run, for
+example, `sh tests/recovery.sh zig-out/bin/zk`. Register new standalone
+suites in [tests/standalone.txt](tests/standalone.txt). The normal test run
+and the optimized release check both use this list. The toolbox suite uses
+its own executable and runs separately within `test-integration`.

@@ -188,3 +188,55 @@ test "link creation preserves line endings and skips invalid destinations" {
     try std.testing.expectError(error.InvalidLinkId, linked(a, "one.md", "", "id|fake", "New"));
     try std.testing.expectError(error.UnclosedCodeFence, linked(a, "one.md", "~~~\n", "id", "New"));
 }
+
+test "example markup does not suppress a real link and a second insertion is idempotent" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "---\nid: source\n---\n`[[id]]`\n\\[[id]]\n~~~\n[[id]]\n~~~\n";
+    const result = (try linked(a, "note.md", raw, "id", "同じ")).?;
+    try std.testing.expectEqualStrings(raw ++ "[[id|同じ]]\n", result);
+    try std.testing.expect(try linked(a, "note.md", result, "id", "Renamed") == null);
+    try std.testing.expectError(error.SelfLink, linked(a, "note.md", raw, "source", "Same note"));
+}
+
+test "wiki link IDs must survive Markdown parsing exactly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_]Text{ "", " id", "id\t", "id|alias", "id[", "id]", "id\rline", "id\nline" }) |id|
+        try std.testing.expectError(error.InvalidLinkId, linked(a, "note.md", "", id, "Alias"));
+    const fallback = (try linked(a, "note.md", "", "sub/note 2.md", "Title\n[[extra]]")).?;
+    try std.testing.expectEqualStrings("[[sub/note 2.md]]\n", fallback);
+}
+
+test "opening an indexed path refuses absolute, hidden and parent components" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "sub/.hidden");
+    const vault = try tmp.dir.realPathFileAlloc(io, ".", std.testing.allocator);
+    defer std.testing.allocator.free(vault);
+    for ([_]Text{ "/escape.md", "../sibling.md", "sub/../flat.md", "sub/.hidden/item.md", "sub//item.md", "bad\x00.md", "sub/data.txt" }) |bad|
+        try std.testing.expectError(error.InvalidNotePath, openParent(io, vault, bad));
+    const parent = try openParent(io, vault, "sub/valid.MD");
+    defer parent.close(io);
+    try std.testing.expectEqual((try tmp.dir.statFile(io, "sub", .{})).inode, (try parent.stat(io)).inode);
+}
+
+test "a concurrently replaced note is preserved even when its size is unchanged" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "note.md", .data = "first" });
+    const before = try tmp.dir.statFile(io, "note.md", .{});
+    try tmp.dir.writeFile(io, .{ .sub_path = "edit", .data = "later" });
+    try tmp.dir.rename("edit", tmp.dir, "note.md", io);
+    try std.testing.expectError(error.NoteChanged, replace(io, tmp.dir, "note.md", before, "first\n[[target]]\n"));
+    const data = try tmp.dir.readFileAlloc(io, "note.md", std.testing.allocator, .limited(128));
+    defer std.testing.allocator.free(data);
+    try std.testing.expectEqualStrings("later", data);
+    var entries = tmp.dir.iterate();
+    try std.testing.expectEqualStrings("note.md", (try entries.next(io)).?.name);
+    try std.testing.expect(try entries.next(io) == null);
+}

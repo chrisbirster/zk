@@ -21,7 +21,7 @@ pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     const direct = args.len > 0 and std.mem.eql(u8, std.fs.path.basename(args[0]), "zk");
     var host = Host{ .init = init };
-    return zk.th.runWithOptions(init, if (direct) &branch else &root, .{
+    return zk.runWithOptions(init, if (direct) &branch else &root, .{
         .state = &host,
         .resolve = .{ .help_tokens = .{ .command = null } },
     });

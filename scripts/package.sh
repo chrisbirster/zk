@@ -22,8 +22,8 @@ mkdir -p "$stage/completions"
 "$cli" completion fish > "$stage/completions/zk.fish"
 if [ "$target" = "$native" ]; then
     test "$("$stage/bin/zk" --version)" = "zk $version"
-    for suite in smoke navigation discovery transfer workflow; do
-        sh "tests/$suite.sh" "$stage/bin/zk"
-    done
+    while IFS= read -r suite; do
+        sh "tests/$suite.sh" "$stage/bin/zk" </dev/null
+    done < tests/standalone.txt
 fi
 COPYFILE_DISABLE=1 tar -czf "dist/$name.tar.gz" -C zig-out/packages "$name"

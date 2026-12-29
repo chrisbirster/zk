@@ -102,8 +102,14 @@ fn tagList(a: mem.Allocator, tags: *Set, value: Text) !void {
     while (i < list.len) : (i += 1) {
         const c = list[i];
         if (quote != 0) {
-            if (c == '\\' and quote == '"') i += 1 else if (c == quote) quote = 0;
-        } else if (c == '"' or c == '\'') {
+            if (c == '\\' and quote == '"') {
+                i += 1;
+            } else if (c == '\'' and quote == '\'' and i + 1 < list.len and list[i + 1] == '\'') {
+                i += 1; // A doubled single quote represents a literal apostrophe.
+            } else if (c == quote) quote = 0;
+        } else if (i == start and std.ascii.isWhitespace(c)) {
+            start += 1;
+        } else if (i == start and (c == '"' or c == '\'')) {
             quote = c;
         } else if (c == ',') {
             try addTag(a, tags, list[start..i]);
@@ -260,4 +266,84 @@ test "code and escaped markup do not generate metadata" {
     try std.testing.expectEqual(@as(usize, 0), note.headings.len);
     try std.testing.expectEqual(@as(usize, 1), note.tasks.len);
     try std.testing.expectEqual(@as(usize, 11), note.tasks[0].line);
+}
+
+test "BOM and CRLF preserve Unicode metadata, body bytes and task line numbers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = "## C#\r\n- [ ] 研究 [[ 読書 |読む ]] #読書/資料\r\n[[読書]] #読書/資料";
+    const note = try parse(arena.allocator(), "📚.md", "\xef\xbb\xbf---\r\nid: 論文\r\ntitle: 'L''été à 東京'\r\ntype: literature\r\n---\r\n" ++ body);
+    try std.testing.expectEqualStrings("論文", note.id);
+    try std.testing.expectEqualStrings("L'été à 東京", note.title);
+    try std.testing.expectEqualStrings("literature", note.kind);
+    try std.testing.expectEqualStrings(body, note.body);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"C#"}), note.headings);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"読書"}), note.links);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"読書/資料"}), note.tags);
+    try std.testing.expectEqualDeep(@as([]const Task, &.{
+        .{ .line = 7, .done = false, .text = "研究 [[ 読書 |読む ]] #読書/資料" },
+    }), note.tasks);
+}
+
+test "an unfinished frontmatter block stays searchable and cannot change identity" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const raw = "---\nid: other\ntitle: Lost\ntype: daily\ntags: [ignore]\n## Work\n- [x] Read #actual";
+    const note = try parse(arena.allocator(), "inbox/draft.md", raw);
+    try std.testing.expectEqualStrings(raw, note.body);
+    try std.testing.expectEqualStrings("inbox/draft.md", note.id);
+    try std.testing.expectEqualStrings(note.id, note.title);
+    try std.testing.expectEqualStrings("", note.kind);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"actual"}), note.tags);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"Work"}), note.headings);
+    try std.testing.expectEqualDeep(@as([]const Task, &.{
+        .{ .line = 7, .done = true, .text = "Read #actual" },
+    }), note.tasks);
+}
+
+test "flow tags separate bare apostrophes from quoted fields with commas" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const note = try parse(arena.allocator(), "reading.md",
+        \\---
+        \\tags: [O'Reilly, 'author''s, edition', "two \"words\", three", , #books, books]
+        \\---
+    );
+    try std.testing.expectEqualDeep(@as([]const Text, &.{
+        "O'Reilly", "author's, edition", "two \"words\", three", "books",
+    }), note.tags);
+}
+
+test "fences close only with matching markers and keep example text searchable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const raw = "````md\r\n~~~~\r\n```\r\n```` extra\r\n# Hidden\r\n[[fake]] #fake\r\n" ++
+        "- [x] Skip\r\n`````\r\n- [ ] Keep [[real]] #real\r\n~~~\r\n- [ ] Still code";
+    const note = try parse(arena.allocator(), "examples.md", raw);
+    try std.testing.expectEqualStrings(raw, note.body);
+    try std.testing.expectEqual(@as(usize, 0), note.headings.len);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"real"}), note.links);
+    try std.testing.expectEqualDeep(@as([]const Text, &.{"real"}), note.tags);
+    try std.testing.expectEqualDeep(@as([]const Task, &.{
+        .{ .line = 9, .done = false, .text = "Keep [[real]] #real" },
+    }), note.tasks);
+}
+
+test "checkboxes require a list marker, valid state and whitespace before the label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const note = try parse(arena.allocator(), "tasks.md",
+        \\[ ] Plain
+        \\a. [x] Letter
+        \\- [/] Partial
+        \\- [x]Missing space
+        \\1) [ ] Open
+        \\  21. [X] Closed
+        \\ * [ ]
+    );
+    try std.testing.expectEqualDeep(@as([]const Task, &.{
+        .{ .line = 5, .done = false, .text = "Open" },
+        .{ .line = 6, .done = true, .text = "Closed" },
+        .{ .line = 7, .done = false, .text = "" },
+    }), note.tasks);
 }

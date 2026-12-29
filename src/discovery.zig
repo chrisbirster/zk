@@ -11,6 +11,10 @@ const Action = enum { stats, tags, subjects, graph, recent, review, related, sug
 pub fn run(ctx: *th.Context, init: std.process.Init, db: Db, vault: Text) !void {
     _ = init;
     _ = vault;
+    return query(ctx, db);
+}
+
+fn query(ctx: *th.Context, db: Db) !void {
     const action = std.meta.stringToEnum(Action, ctx.command.name) orelse return error.UnknownAction;
     // Keep the counts, graph nodes/edges and multi-step ranking on a
     // consistent snapshot if another command updates the index concurrently.
@@ -269,4 +273,113 @@ fn recommend(ctx: *th.Context, db: Db, action: Action, count: i64) !void {
             try ctx.print("{s}\t{s}\t{s}\t{d}\t{s}\n", .{ q.text(2), q.text(1), q.text(3), q.int(4), q.text(5) });
         }
     }
+}
+
+const Fixture = @import("query_testing.zig").Fixture;
+
+test "one missing graph node can be referenced by several notes and JSON preserves labels" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','A','',0),('b.md','b','B','',0),('c.md','c','C','',0);
+        \\INSERT INTO links VALUES (1,'missing'),(2,'missing'),(2,'b');
+    );
+    defer f.db.close();
+    const label = "Changes \"α\"\nD:\\draft";
+    try f.db.run("UPDATE notes SET title=? WHERE id='a'", .{label});
+    const Graph = struct {
+        nodes: []const struct { id: Text, title: Text, path: Text, missing: bool },
+        edges: []const struct { source: Text, target: Text },
+    };
+    const bytes = try f.invoke(query, &.{ "graph", "--json" });
+    const parsed = try std.json.parseFromSlice(Graph, std.testing.allocator, bytes, .{});
+    defer parsed.deinit();
+    const g = parsed.value;
+    try std.testing.expectEqual(4, g.nodes.len);
+    try std.testing.expectEqual(3, g.edges.len);
+    try std.testing.expectEqualStrings(label, g.nodes[0].title);
+    try std.testing.expectEqualStrings("c", g.nodes[2].id);
+    try std.testing.expect(!g.nodes[2].missing);
+    try std.testing.expect(g.nodes[3].missing);
+    try std.testing.expectEqualStrings("missing", g.nodes[3].id);
+}
+
+test "related combines independent signals once and orders tied matches by ID" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('s.md','s','S','',0),('b.md','b','B','',0),('a.md','a','A','',0),('c.md','c','C','',0);
+        \\INSERT INTO docs(rowid,title,body) SELECT rowid,title,'' FROM notes;
+        \\INSERT INTO tags VALUES(1,'Zig'),(1,'zig'),(2,'zig'),(2,'ZIG'),(3,'zig'),(4,'Zig');
+        \\INSERT INTO headings VALUES(1,'Memory'),(4,'Memory');
+        \\INSERT INTO links VALUES(1,'reference'),(4,'reference');
+    );
+    defer f.db.close();
+    const output = try f.invoke(query, &.{ "related", "s" });
+    var rows = std.mem.tokenizeScalar(u8, output, '\n');
+    const top = rows.next() orelse return error.MissingResult;
+    try std.testing.expect(std.mem.startsWith(u8, top, "C\tc\t"));
+    try std.testing.expect(std.mem.endsWith(u8, top, "\treference,subject,tag"));
+    const a = rows.next() orelse return error.MissingResult;
+    const b = rows.next() orelse return error.MissingResult;
+    try std.testing.expect(std.mem.startsWith(u8, a, "A\ta\ta.md\t"));
+    try std.testing.expect(std.mem.startsWith(u8, b, "B\tb\tb.md\t"));
+    try std.testing.expectEqualStrings(a["A\ta\ta.md\t".len..], b["B\tb\tb.md\t".len..]);
+    try std.testing.expect(rows.next() == null);
+}
+
+test "suggest skips one-way connections but retains their unused tags" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('s.md','s','S','',0),('b.md','b','B','',0),('a.md','a','A','',0);
+        \\INSERT INTO docs(rowid,title,body) SELECT rowid,title,'' FROM notes;
+        \\INSERT INTO links VALUES(1,'a'),(2,'s');
+        \\INSERT INTO tags VALUES(1,'Cloud'),(2,'cloud'),(2,'Cold'),(3,'COLD');
+    );
+    defer f.db.close();
+    const output = try f.invoke(query, &.{ "suggest", "s" });
+    var rows = std.mem.tokenizeScalar(u8, output, '\n');
+    const only = rows.next() orelse return error.MissingResult;
+    try std.testing.expect(std.ascii.startsWithIgnoreCase(only, "tag\tcold\t"));
+    try std.testing.expect(rows.next() == null);
+}
+
+test "a failed recommendation write leaves the same connection ready for a new query" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','A','',0),('b.md','b',printf('%5000s','B'),'',0);
+        \\INSERT INTO docs(rowid,title,body) SELECT rowid,title,'' FROM notes;
+        \\INSERT INTO links VALUES(1,'b');
+    );
+    defer f.db.close();
+    try std.testing.expectError(error.WriteFailed, f.invoke(query, &.{ "related", "a" }));
+    try std.testing.expectEqual(0, try f.db.scalar("SELECT count(*) FROM sqlite_temp_schema"));
+    const reverse = try f.invoke(query, &.{ "related", "b" });
+    try std.testing.expect(std.mem.startsWith(u8, reverse, "A\ta\t"));
+    try std.testing.expectEqual(1, try f.db.scalar("SELECT count(*) FROM links"));
+}
+
+test "recent compares instants across offsets while review keeps undated notes" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','A','2020-01-01T02:00:00+05:00',0),
+        \\ ('b.md','b','B','2019-12-31T23:00:00Z',0),('c.md','c','C','',0);
+    );
+    defer f.db.close();
+    const recent = try f.invoke(query, &.{ "recent", "--limit=1" });
+    try std.testing.expect(std.mem.startsWith(u8, recent, "B\tb\t"));
+    const review = try f.invoke(query, &.{ "review", "--limit=5" });
+    try std.testing.expectEqual(3, std.mem.count(u8, review, "\n"));
+    try std.testing.expect(std.mem.find(u8, review, "C\tc\tc.md\t\n") != null);
+}
+
+test "discovery enforces integer limits and recovers after an invalid request" {
+    var f = try Fixture.init(
+        \\WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<11)
+        \\INSERT INTO notes(path,id,title,date,fingerprint) SELECT i||'.md',i,i,'',0 FROM seq;
+    );
+    defer f.db.close();
+    for ([_]Text{ "", "0", "+1", "1.5", " 2", "1_0", "2147483648" }) |bad| {
+        try std.testing.expectError(error.InvalidLimit, f.invoke(query, &.{ "recent", "--limit", bad }));
+    }
+    try std.testing.expectEqual(10, std.mem.count(u8, try f.invoke(query, &.{"recent"}), "\n"));
+    try std.testing.expectEqual(11, std.mem.count(u8, try f.invoke(query, &.{ "recent", "--limit=2147483647" }), "\n"));
 }

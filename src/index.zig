@@ -14,9 +14,17 @@ fn schema(db: Db, allow_create: bool) !void {
     if (version == 1) {
         // Only sync can migrate. It holds a transaction and reparses Markdown,
         // including any preexisting type fields that v1 did not index.
-        if (allow_create)
-            try db.exec("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT ''; DELETE FROM notes; PRAGMA user_version=2;");
+        if (allow_create) {
+            try db.exec("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT ''; PRAGMA user_version=2;");
+            try clearIndex(db);
+        }
     } else if (version != 2) return error.UnsupportedIndexVersion;
+}
+
+fn clearIndex(db: Db) !void {
+    // A trigger and cascades cover normal deletion. A damaged index may
+    // contain rows without a parent, so explicitly clear every derived table.
+    try db.exec("DELETE FROM notes; DELETE FROM docs; DELETE FROM links; DELETE FROM headings; DELETE FROM tags; DELETE FROM tasks;");
 }
 
 pub fn check(db: Db) !void {
@@ -24,8 +32,12 @@ pub fn check(db: Db) !void {
     const q = try db.prepare("PRAGMA quick_check");
     defer q.close();
     if (!try q.next() or !std.mem.eql(u8, q.text(0), "ok")) return error.IndexCorrupt;
-    if (try db.scalar("SELECT COUNT(*) FROM docs") != try db.scalar("SELECT COUNT(*) FROM notes"))
-        return error.InconsistentIndex;
+    // Equal counts alone cannot detect an FTS row pointing at the wrong note.
+    if (try db.scalar(
+        \\SELECT (SELECT count(*) FROM docs) <> (SELECT count(*) FROM notes)
+        \\    OR EXISTS(SELECT 1 FROM notes n LEFT JOIN docs d ON d.rowid=n.rowid WHERE d.title IS NOT n.title)
+        \\    OR EXISTS(SELECT 1 FROM pragma_foreign_key_check)
+    ) != 0) return error.InconsistentIndex;
 }
 
 fn unchanged(db: Db, path: Text, fingerprint: i64) !bool {
@@ -57,7 +69,7 @@ pub fn sync(ctx: *th.Context, db: Db, io: std.Io, vault: Text, rebuild: bool) !u
     try db.exec("PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;");
     errdefer db.exec("ROLLBACK") catch {};
     try schema(db, true);
-    if (rebuild) try db.exec("DELETE FROM notes");
+    if (rebuild) try clearIndex(db);
     try db.exec("CREATE TEMP TABLE seen(path TEXT PRIMARY KEY)");
     var updated: usize = 0;
     // Read through every file, including edits that preserve both size and mtime.

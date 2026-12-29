@@ -106,3 +106,54 @@ pub const Statement = struct {
         return sqlite3_column_int64(q.ptr, n);
     }
 };
+
+test "bound values preserve empty text, embedded NUL, Unicode and signed fingerprints" {
+    const db = try Db.open(":memory:", false);
+    defer db.close();
+    try db.exec("CREATE TABLE items(value TEXT NOT NULL, fingerprint INTEGER)");
+    const label = "don't split\x00🌱";
+    try db.run("INSERT INTO items VALUES (?,?)", .{ "", std.math.minInt(i64) });
+    try db.run("INSERT INTO items VALUES (?,?)", .{ label, std.math.maxInt(i64) });
+    const q = try db.prepare("SELECT value, fingerprint FROM items ORDER BY rowid");
+    defer q.close();
+    try std.testing.expect(try q.next());
+    try std.testing.expectEqualStrings("", q.text(0));
+    try std.testing.expectEqual(std.math.minInt(i64), q.int(1));
+    try std.testing.expect(try q.next());
+    try std.testing.expectEqualStrings(label, q.text(0));
+    try std.testing.expectEqual(std.math.maxInt(i64), q.int(1));
+    try std.testing.expect(!try q.next());
+}
+
+test "constraint and statement failures leave the connection usable" {
+    const db = try Db.open(":memory:", false);
+    defer db.close();
+    try db.exec("CREATE TABLE items(id INTEGER PRIMARY KEY)");
+    try std.testing.expectError(error.NoRows, db.scalar("SELECT id FROM items"));
+    try std.testing.expectError(error.SqlitePrepare, db.prepare("SELECT * FROM missing"));
+    try std.testing.expectError(error.SqliteBind, db.run("INSERT INTO items VALUES (?)", .{ 1, 2 }));
+    try db.run("INSERT INTO items VALUES (?)", .{1});
+    try std.testing.expectError(error.SqliteStep, db.run("INSERT INTO items VALUES (?)", .{1}));
+    try std.testing.expectEqual(1, try db.scalar("SELECT COUNT(*) FROM items"));
+}
+
+test "read-only open neither creates a missing file nor mutates a real index" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realPathFileAlloc(t.io, ".", t.allocator);
+    defer t.allocator.free(dir);
+    const path = try std.fs.path.joinZ(t.allocator, &.{ dir, "data.db" });
+    defer t.allocator.free(path);
+    try t.expectError(error.SqliteOpenFailed, Db.open(path, true));
+    try t.expectError(error.FileNotFound, tmp.dir.statFile(t.io, "data.db", .{}));
+    {
+        const db = try Db.open(path, false);
+        defer db.close();
+        try db.exec("CREATE TABLE notes(title); INSERT INTO notes VALUES('kept')");
+    }
+    const ro = try Db.open(path, true);
+    defer ro.close();
+    try t.expectError(error.SqliteExec, ro.exec("DELETE FROM notes"));
+    try t.expectEqual(1, try ro.scalar("SELECT count(*) FROM notes WHERE title='kept'"));
+}

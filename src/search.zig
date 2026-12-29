@@ -130,35 +130,83 @@ test "literal FTS phrases cannot inject boolean operators" {
     try std.testing.expectError(error.EmptySearchTerm, addPhrase(a, &buf, "  "));
 }
 
+const Fixture = @import("query_testing.zig").Fixture;
+
 test "combined filters return JSON lines for matching rows only" {
-    const db = try Db.open(":memory:", false);
-    defer db.close();
-    try db.exec(
-        \\CREATE TABLE notes(id, title, path, date);
-        \\CREATE VIRTUAL TABLE docs USING fts5(title, body);
-        \\CREATE TABLE tags(note, tag);
-        \\INSERT INTO notes VALUES('a','Cloud', 'a.md', '2026-10-12'), ('b','No match', 'b.md', '2026-10-12');
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','Cloud','2026-10-12',0),('b.md','b','No match','2026-10-12',0);
         \\INSERT INTO docs VALUES('Cloud','AWS apple'), ('No match','AWS apple');
         \\INSERT INTO tags VALUES (1,'One'),(1,'two'),(2,'one');
     );
-    const command: th.Command = .{ .name = "search" };
-    var buf: [512]u8 = undefined;
-    var w = std.Io.Writer.fixed(&buf);
-    var ctx: th.Context = .{
-        .allocator = std.testing.allocator,
-        .root = &command,
-        .command = &command,
-        .command_path = &.{&command},
-        .args = &.{"aws"},
-        .options = &.{
-            .{ .option = &.{ .long = "keys" }, .value = "apple" },
-            .{ .option = &.{ .long = "tags" }, .value = "one, TWO" },
-            .{ .option = &.{ .long = "month" }, .value = "OCTOBER" },
-            .{ .option = &.{ .long = "json" } },
-        },
-        .stdout = &w,
-        .stderr = &w,
+    defer f.db.close();
+    const result = try f.invoke(search, &.{ "search", "aws", "--keys=apple", "--tags=one, TWO", "--month=OCTOBER", "--json" });
+    try std.testing.expectEqualStrings("{\"title\":\"Cloud\",\"id\":\"a\",\"path\":\"a.md\",\"date\":\"2026-10-12\"}\n", result);
+}
+
+test "backlink filters apply to the referencing notes even when the target is absent" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,kind,fingerprint) VALUES
+        \\ ('a.md','a','A','2026-10-01','permanent',0),('b.md','b','B','2026-10-01','daily',0),
+        \\ ('c.md','c','C','2025-10-01','permanent',0),('d.md','d','D','2026-10-01','permanent',0);
+        \\INSERT INTO links VALUES (1,'absent'),(2,'absent'),(3,'absent'),(4,'another');
+        \\INSERT INTO docs(rowid,title,body) SELECT rowid,title,'shared' FROM notes;
+    );
+    defer f.db.close();
+    const result = try f.invoke(search, &.{ "search", "shared", "--id=absent", "--backlinks", "--type=Permanent", "--year=2026", "--month=Oct" });
+    try std.testing.expectEqualStrings("A\ta\ta.md\t2026-10-01\n", result);
+    try std.testing.expectEqualStrings("", try f.invoke(search, &.{ "search", "--id=absent" }));
+}
+
+test "repeated keys, tag aliases and phrases intersect across title and body" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','S3','',0),('b.md','b','S3','',0),('c.md','c','S3','',0),('d.md','d','S3','',0);
+        \\INSERT INTO docs VALUES ('S3','cold storage apple cloud bucket'),('S3','storage cold apple cloud bucket'),
+        \\ ('S3','cold storage cloud bucket'),('S3','cold storage apple cloud bucket');
+        \\INSERT INTO tags SELECT rowid,'aws' FROM notes;
+        \\INSERT INTO tags SELECT rowid,'storage' FROM notes;
+        \\INSERT INTO tags VALUES (1,'cloud'),(2,'cloud'),(3,'cloud'),(4,'cloudy');
+    );
+    defer f.db.close();
+    const result = try f.invoke(search, &.{
+        "search",       "cold storage", "--key=apple",   "--keys=S3, cloud", "--key=bucket",
+        "--tag=#CLOUD", "--tags=aws",   "--tag=storage",
+    });
+    try std.testing.expectEqualStrings("S3\ta\ta.md\t\n", result);
+}
+
+test "FTS operators and quotes are literal in actual SQLite queries" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('a.md','a','Literal','',0),('b.md','b','Rain','',0),('c.md','c','Snow','',0);
+        \\INSERT INTO docs VALUES ('Literal','rain OR snow'),('Rain',''),('Snow','');
+    );
+    defer f.db.close();
+    try std.testing.expectEqualStrings("Literal\ta\ta.md\t\n", try f.invoke(search, &.{ "search", "rain\" OR \"snow" }));
+    try std.testing.expectEqualStrings("", try f.invoke(search, &.{ "search", "--id=' OR 1=1 --" }));
+}
+
+test "date-only searches span years, skip undated notes and break ties by path" {
+    var f = try Fixture.init(
+        \\INSERT INTO notes(path,id,title,date,fingerprint) VALUES
+        \\ ('b.md','b','B','2024-02-29',0),('c.md','c','C','2023-02-01',0),
+        \\ ('d.md','d','D','',0),('a.md','a','A','2024-02-29',0);
+    );
+    defer f.db.close();
+    try std.testing.expectEqualStrings("A\ta\ta.md\t2024-02-29\nB\tb\tb.md\t2024-02-29\nC\tc\tc.md\t2023-02-01\n", try f.invoke(search, &.{ "search", "--month", "2" }));
+}
+
+test "invalid search filters fail rather than silently broadening results" {
+    var f = try Fixture.init("");
+    defer f.db.close();
+    const invalid = [_]struct { arg: Text, expected: anyerror }{
+        .{ .arg = "--keys=one,  ,two", .expected = error.EmptySearchTerm },
+        .{ .arg = "--year=2O26", .expected = error.InvalidYear },
+        .{ .arg = "--year=26", .expected = error.InvalidYear },
+        .{ .arg = "--id= \t", .expected = error.EmptyNoteId },
+        .{ .arg = "--tag=cloud,#", .expected = error.EmptyTag },
+        .{ .arg = "--type=", .expected = error.EmptyNoteType },
     };
-    try search(&ctx, db);
-    try std.testing.expectEqualStrings("{\"title\":\"Cloud\",\"id\":\"a\",\"path\":\"a.md\",\"date\":\"2026-10-12\"}\n", w.buffered());
+    for (invalid) |case| try std.testing.expectError(case.expected, f.invoke(search, &.{ "search", case.arg }));
 }

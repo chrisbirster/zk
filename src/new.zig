@@ -1,14 +1,15 @@
 const std = @import("std");
+const Kind = @import("templates.zig").Kind;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-pub fn create(io: Io, allocator: Allocator, vault: []const u8, title: ?[]const u8, tags: ?[]const u8) ![]const u8 {
+pub fn create(io: Io, allocator: Allocator, vault: []const u8, title: ?[]const u8, tags: ?[]const u8, kind: ?Kind) ![]const u8 {
     const now = Io.Clock.real.now(io).toMilliseconds();
     if (now < 0) return error.InvalidClock;
-    return createAt(io, allocator, vault, title, tags, @intCast(now));
+    return createAt(io, allocator, vault, title, tags, kind, @intCast(now));
 }
 
-fn createAt(io: Io, allocator: Allocator, vault: []const u8, title: ?[]const u8, tags: ?[]const u8, start_ms: u64) ![]const u8 {
+fn createAt(io: Io, allocator: Allocator, vault: []const u8, title: ?[]const u8, tags: ?[]const u8, kind: ?Kind, start_ms: u64) ![]const u8 {
     if (!std.unicode.utf8ValidateSlice(title orelse "") or !std.unicode.utf8ValidateSlice(tags orelse ""))
         return error.InvalidUtf8;
 
@@ -55,7 +56,10 @@ fn createAt(io: Io, allocator: Allocator, vault: []const u8, title: ?[]const u8,
             try w.print("{s}{f}", .{ separator, std.json.fmt(tag, .{}) });
             separator = ", ";
         }
-        try w.writeAll("]\n---\n\n");
+        try w.writeAll("]\n");
+        if (kind) |k| try w.print("type: {s}\n", .{@tagName(k)});
+        try w.writeAll("---\n\n");
+        if (kind) |k| try w.writeAll(k.body());
         try w.flush();
         return path;
     }
@@ -73,10 +77,8 @@ fn editorArgs(arena: Allocator, command: []const u8, path: []const u8) ![]const 
 }
 
 pub fn edit(init: std.process.Init, path: []const u8) !void {
-    const command = for ([_][]const u8{ "VISUAL", "EDITOR" }) |key| {
-        const value = init.environ_map.get(key) orelse continue;
-        if (std.mem.trim(u8, value, " \t\r\n").len > 0) break value;
-    } else "vi";
+    const settings = try @import("config.zig").load(init);
+    const command = settings.editor;
     const argv = try editorArgs(init.arena.allocator(), command, path);
     var child = try std.process.spawn(init.io, .{ .argv = argv });
     defer child.kill(init.io);
@@ -91,9 +93,9 @@ test "new uses UTC, private permissions and unique IDs without overwriting a con
     const vault = try tmp.dir.realPathFileAlloc(io, ".", a);
     defer a.free(vault);
     const ms = 1_798_492_380_000;
-    const first = try createAt(io, a, vault, null, null, ms);
+    const first = try createAt(io, a, vault, null, null, null, ms);
     defer a.free(first);
-    const second = try createAt(io, a, vault, "A: \"title\"\n---", "cloud, , AWS, a\"b", ms);
+    const second = try createAt(io, a, vault, "A: \"title\"\n---", "cloud, , AWS, a\"b", null, ms);
     defer a.free(second);
     try std.testing.expectEqualStrings("20261228T211300.000Z.md", std.fs.path.basename(first));
     try std.testing.expectEqualStrings("20261228T211300.001Z.md", std.fs.path.basename(second));

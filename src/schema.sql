@@ -1,12 +1,13 @@
 PRAGMA application_id = 1514877745;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 CREATE TABLE notes (
   rowid INTEGER PRIMARY KEY,
   path TEXT NOT NULL UNIQUE,
   id TEXT NOT NULL,
   title TEXT NOT NULL,
   date TEXT NOT NULL,
-  fingerprint INTEGER NOT NULL
+  fingerprint INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX note_ids ON notes(id);
 CREATE VIRTUAL TABLE docs USING fts5(title, body);

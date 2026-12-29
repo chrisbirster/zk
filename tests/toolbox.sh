@@ -1,6 +1,7 @@
 #!/bin/sh
 # Exercise the imported tree, its adapter and dispatch by executable name.
 set -eu
+unset ZK_CONFIG XDG_CONFIG_HOME
 case "$1" in /*) cb=$1 ;; *) cb=$PWD/$1 ;; esac
 home=$(mktemp -d "${TMPDIR:-/tmp}/zk-host.XXXXXXXX")
 trap 'rm -rf "$home"' 0

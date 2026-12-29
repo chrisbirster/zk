@@ -1,6 +1,7 @@
 #!/bin/sh
 # Run from the repository root with sh tests/smoke.sh [path/to/zk].
 set -eu
+unset ZK_CONFIG XDG_CONFIG_HOME
 
 binary=${1:-./zig-out/bin/zk}
 case "$binary" in /*) ;; *) binary="$PWD/$binary" ;; esac

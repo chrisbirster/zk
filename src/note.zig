@@ -8,6 +8,7 @@ pub const Note = struct {
     id: Text,
     title: Text,
     date: Text = "",
+    kind: Text = "",
     tags: []const Text = &.{},
     headings: []const Text = &.{},
     links: []const Text = &.{},
@@ -135,6 +136,7 @@ fn metadata(a: mem.Allocator, header: Text, note: *Note, tags: *Set) !void {
             if (mem.eql(u8, key, "id")) note.id = text;
             if (mem.eql(u8, key, "date")) note.date = text;
             if (mem.eql(u8, key, "title")) note.title = text;
+            if (mem.eql(u8, key, "type")) note.kind = text;
         }
     }
 }

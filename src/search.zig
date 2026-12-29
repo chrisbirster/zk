@@ -65,6 +65,10 @@ pub fn search(ctx: *th.Context, db: Db) !void {
     } else {
         try q.sql.appendSlice(a, " WHERE 1");
     }
+    if (ctx.optionValue("type")) |value| {
+        if (value.len == 0) return error.EmptyNoteType;
+        try q.add(" AND n.kind=? COLLATE NOCASE", value);
+    }
     if (ctx.optionValue("year")) |year| {
         if (year.len != 4) return error.InvalidYear;
         for (year) |digit| if (!std.ascii.isDigit(digit)) return error.InvalidYear;

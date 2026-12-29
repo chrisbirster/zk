@@ -9,7 +9,46 @@ const Init = std.process.Init;
 const Dir = std.Io.Dir;
 
 const json: th.options.Option = .{ .long = "json", .summary = "Print JSON Lines" };
-const Action = enum { doctor, new, index, search, tasks };
+const Action = enum {
+    doctor,
+    new,
+    index,
+    search,
+    tasks,
+    open,
+    show,
+    link,
+    links,
+    backlinks,
+    orphans,
+    broken,
+    random,
+    related,
+    graph,
+    stats,
+    tags,
+    subjects,
+    recent,
+    review,
+    suggest,
+    backup,
+    restore,
+    import,
+    @"export",
+    config,
+    git,
+    completion,
+    version,
+};
+const version = "0.1.0";
+const no_args: th.arguments.Rules = .{ .exact = 0 };
+const id_arg: th.arguments.Rules = .{ .positionals = &.{.{ .name = "id" }} };
+const dir_arg: th.arguments.Rules = .{ .positionals = &.{.{ .name = "directory" }} };
+const list = &[_]th.options.Option{json};
+const limited = &[_]th.options.Option{
+    .{ .long = "limit", .kind = .value, .summary = "Maximum results (default 10)" }, json,
+};
+const config_file = @import("config.zig");
 
 /// Mount this tree in a host that owns its own Thrawn state. The adapter
 /// returns only the process services needed by the note commands.
@@ -24,6 +63,7 @@ pub fn mount(comptime State: type, comptime getInit: fn (*State) Init) th.Comman
     return .{
         .name = "zk",
         .summary = "Local Markdown notes, search and tasks",
+        .version = version,
         .children = &.{
             &.{
                 .name = "doctor",
@@ -36,6 +76,7 @@ pub fn mount(comptime State: type, comptime getInit: fn (*State) Init) th.Comman
                 .name = "new",
                 .summary = "Create a timestamped Markdown note",
                 .options = &.{
+                    .{ .long = "type", .kind = .value, .summary = "Template (fleeting, literature, permanent, structure, daily)" },
                     .{ .long = "title", .kind = .value, .summary = "Set the note title" },
                     .{ .long = "tags", .kind = .value, .summary = "Comma-separated tags" },
                     .{ .long = "no-edit", .summary = "Only print the path, without opening an editor" },
@@ -48,6 +89,7 @@ pub fn mount(comptime State: type, comptime getInit: fn (*State) Init) th.Comman
                 .summary = "Find notes by words, date, tags, ID or backlinks",
                 .args = .{ .positionals = &.{.{ .name = "terms", .required = false, .variadic = true }} },
                 .options = &.{
+                    .{ .long = "type", .kind = .value, .summary = "Match the note type" },
                     .{ .long = "key", .kind = .value, .repeatable = true, .summary = "Require a keyword or phrase" },
                     .{ .long = "keys", .kind = .value, .repeatable = true, .summary = "Require all comma-separated terms" },
                     .{ .long = "tag", .kind = .value, .repeatable = true, .summary = "Require all comma-separated tags" },
@@ -82,6 +124,30 @@ pub fn mount(comptime State: type, comptime getInit: fn (*State) Init) th.Comman
                 .args = .{ .exact = 0 },
                 .handler = Adapter.run,
             },
+            &.{ .name = "open", .summary = "Open a note in your editor", .args = id_arg, .handler = Adapter.run },
+            &.{ .name = "show", .summary = "Print a Markdown note", .args = id_arg, .handler = Adapter.run },
+            &.{ .name = "link", .summary = "Append a wiki link from one note to another", .args = .{ .positionals = &.{ .{ .name = "from" }, .{ .name = "to" } } }, .handler = Adapter.run },
+            &.{ .name = "links", .summary = "List outgoing links", .args = id_arg, .options = list, .handler = Adapter.run },
+            &.{ .name = "backlinks", .summary = "List incoming links", .args = id_arg, .options = list, .handler = Adapter.run },
+            &.{ .name = "orphans", .summary = "Find notes without connections", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "broken", .summary = "List references to missing IDs", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "random", .summary = "Pick a random note", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "related", .summary = "Find related notes", .args = id_arg, .options = limited, .handler = Adapter.run },
+            &.{ .name = "suggest", .summary = "Suggest new links and tags", .args = id_arg, .options = limited, .handler = Adapter.run },
+            &.{ .name = "graph", .summary = "Write the link graph as Graphviz DOT or JSON", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "stats", .summary = "Summarize the vault", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "tags", .summary = "Count notes per tag", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "subjects", .summary = "Count notes per heading", .args = no_args, .options = list, .handler = Adapter.run },
+            &.{ .name = "recent", .summary = "List notes by newest date", .args = no_args, .options = limited, .handler = Adapter.run },
+            &.{ .name = "review", .summary = "Resurface a rotating selection of notes", .args = no_args, .options = limited, .handler = Adapter.run },
+            &.{ .name = "backup", .summary = "Save notes and attachments with a checksum manifest", .args = dir_arg, .handler = Adapter.run },
+            &.{ .name = "restore", .summary = "Restore a verified backup to an empty vault", .args = dir_arg, .handler = Adapter.run },
+            &.{ .name = "import", .summary = "Import Markdown without overwriting notes", .args = dir_arg, .handler = Adapter.run },
+            &.{ .name = "export", .summary = "Copy Markdown to a new or empty directory", .args = dir_arg, .handler = Adapter.run },
+            &.{ .name = "config", .summary = "Show effective settings", .args = no_args, .options = &.{.{ .long = "init", .summary = "Create a starter configuration file" }}, .handler = Adapter.run },
+            &.{ .name = "git", .summary = "Manage local note history (init, status, commit, log)", .args = .{ .positionals = &.{.{ .name = "action" }} }, .options = &.{.{ .long = "message", .short = 'm', .kind = .value, .summary = "Commit message" }}, .handler = Adapter.run },
+            &.{ .name = "completion", .summary = "Print a Bash, Zsh or Fish completion script", .args = .{ .positionals = &.{.{ .name = "shell" }} }, .handler = Adapter.run },
+            &.{ .name = "version", .summary = "Print the zk version", .args = no_args, .aliases = &.{"--version"}, .handler = Adapter.run },
         },
     };
 }
@@ -100,9 +166,23 @@ pub fn run(init: Init) !u8 {
 fn execute(ctx: *th.Context, init: Init, action: Action) !void {
     const io = init.io;
     const a = init.arena.allocator();
+    switch (action) {
+        .version => return ctx.print("zk {s}\n", .{version}),
+        .completion => return @import("completion.zig").write(ctx),
+        .config => return config_file.show(ctx, init),
+        else => {},
+    }
+    const settings = config_file.load(init) catch |err| {
+        try ctx.printError("Check your zk configuration and vault path.\n", .{});
+        return err;
+    };
     const home = init.environ_map.get("HOME") orelse return error.MissingHome;
-    const vault = init.environ_map.get("ZK_VAULT") orelse try std.fs.path.join(a, &.{ home, "nv" });
-    if (!std.fs.path.isAbsolute(vault)) return error.ExpectedAbsoluteVaultPath;
+    const vault = settings.vault;
+    switch (action) {
+        .backup, .restore, .import, .@"export" => return @import("transfer.zig").run(ctx, init, vault),
+        .git => return @import("git.zig").run(ctx, init, vault),
+        else => {},
+    }
     const cache = try std.fs.path.join(a, &.{ vault, ".zk" });
     const path = try std.fs.path.joinZ(a, &.{ cache, "index.sqlite" });
     const cwd = Dir.cwd();
@@ -117,7 +197,8 @@ fn execute(ctx: *th.Context, init: Init, action: Action) !void {
         return err;
     };
     if (action == .new) {
-        const created = try notes.create(io, a, vault, ctx.optionValue("title"), ctx.optionValue("tags"));
+        const kind = if (ctx.optionValue("type")) |t| try @import("templates.zig").Kind.parse(t) else settings.default_type;
+        const created = try notes.create(io, a, vault, ctx.optionValue("title"), ctx.optionValue("tags"), kind);
         try ctx.print("{s}\n", .{created});
         try ctx.stdout.flush();
         if (!ctx.hasOption("no-edit") and try std.Io.File.stdin().isTty(io) and try std.Io.File.stdout().isTty(io))
@@ -148,12 +229,21 @@ fn execute(ctx: *th.Context, init: Init, action: Action) !void {
     switch (action) {
         .doctor => {
             try index.check(db);
-            try ctx.print("Vault and SQLite FTS5 index ready ({d} notes).\n", .{try db.scalar("SELECT COUNT(*) FROM notes")});
+            // A read-only doctor checks current Markdown even if the disk
+            // index predates the last edit. Never update the vault on inspection.
+            const live = if (inspect) try Db.open(":memory:", false) else db;
+            defer if (inspect) live.close();
+            if (inspect) _ = try index.sync(ctx, live, io, vault, false);
+            const broken = try live.scalar("SELECT count(*) FROM links l WHERE NOT EXISTS(SELECT 1 FROM notes n WHERE n.id=l.target)");
+            if (broken != 0) try ctx.printError("Warning: {d} broken link(s). Run zk broken to list them.\n", .{broken});
+            try ctx.print("Vault and SQLite FTS5 index ready ({d} notes).\n", .{try live.scalar("SELECT COUNT(*) FROM notes")});
         },
         .index => try index.report(ctx, db, changed),
         .tasks => try index.tasks(ctx, db),
         .search => try @import("search.zig").search(ctx, db),
-        .new => unreachable,
+        .open, .show, .link, .links, .backlinks, .broken, .orphans, .random => try @import("navigation.zig").run(ctx, init, db, vault),
+        .graph, .related, .suggest, .tags, .subjects, .recent, .review, .stats => try @import("discovery.zig").run(ctx, init, db, vault),
+        .new, .config, .completion, .git, .backup, .restore, .import, .@"export", .version => unreachable,
     }
 }
 

@@ -1,82 +1,217 @@
 # zk
 
-A local Markdown Zettelkasten for macOS and Linux. Create a note in your editor,
-find it by text or tag, follow backlinks, and collect tasks across the vault.
-Built with [Thrawn](https://github.com/chrisbirster/thrawn) and Zig 0.17.1.
+A Markdown Zettelkasten for macOS and Linux. Capture one idea, link it to
+another and find it later by text, tag, date or connection. The CLI runs
+locally with no account or network service. It uses [Thrawn](https://github.com/chrisbirster/thrawn)
+and Zig 0.17.1.
 
-Your notes live in **`~/nv`**. The SQLite FTS5 index in `~/nv/.zk/index.sqlite`
-is disposable. The commands run locally and need no server, account or API key.
+Your notes live in **`~/nv`**. The SQLite FTS5 index at `~/nv/.zk/index.sqlite`
+can be regenerated from the notes. Keep the vault outside this source tree.
+The index contains a copy of your text. Exclude `.zk/` from sync and backups.
 
-## Try it
+## Install
 
-Install [Zig 0.17.1](https://ziglang.org/download/#release-0.17.1). The first build
-fetches pinned Thrawn and SQLite sources. SQLite compiles into the executable.
+Check `type -a zk` first. Several tools use this executable name. Choose one
+installation method and check `zk --version` before using a real vault.
+
+### Release archive
+
+Get an archive and `SHA256SUMS` from [GitHub Releases](https://github.com/chrisbirster/zk/releases).
+Choose `aarch64` for Apple Silicon or ARM64 Linux and `x86_64` for Intel Macs
+or x86-64 Linux. Linux binaries are statically linked with musl. SQLite is built in.
+Run these commands from your download directory, changing the archive name
+to the one you downloaded. Stop if checksum verification fails.
+
+```sh
+archive=zk-0.1.0-aarch64-macos.tar.gz
+awk -v f="$archive" '$2 == f' SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf "$archive" &&
+  mkdir -p "$HOME/.local/bin" &&
+  test ! -e "$HOME/.local/bin/zk" && test ! -L "$HOME/.local/bin/zk" &&
+  install -m 755 "${archive%.tar.gz}/bin/zk" "$HOME/.local/bin/zk"
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### Build from source
+
+Install [Zig 0.17.1](https://ziglang.org/download/#release-0.17.1).
+The first build downloads the dependencies pinned in [build.zig.zon](build.zig.zon).
+The integration tests also need Git and Bash.
 
 ```sh
 git clone https://github.com/chrisbirster/zk.git
 cd zk
 zig build test
-zig build -Doptimize=small
-./zig-out/bin/zk --help
-```
-
-Check `type -a zk` before installing. Other tools also use this name. The
-following skips installation if that destination already exists.
-
-```sh
-mkdir -p "$HOME/.local/bin"
-if [ ! -e "$HOME/.local/bin/zk" ] && [ ! -L "$HOME/.local/bin/zk" ]; then
-  install -m 755 zig-out/bin/zk "$HOME/.local/bin/zk"
-fi
+zig build -Doptimize=small --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Once `command -v zk` points to your installation, initialize the vault.
+## First two notes
 
 ```sh
 zk doctor --fix
-zk doctor
-zk new --title="AWS storage" --tags="aws, cloud"
-zk search aws
+zk new --type=literature --title="S3 storage classes" --tags=aws
+zk new --type=permanent --title="Cold storage trades latency for cost" --tags=aws
+zk search --tag=aws
 ```
 
-To try a separate vault, set `export ZK_VAULT="$HOME/notes-test"` before
-running the commands. Use an absolute path. Keep the vault outside this source
-repository so your notes stay private. Back up the Markdown files, and exclude
-`.zk/` from sync and version control. The index contains a copy of the text.
+Both notes open in your editor when run interactively. Save and close each one.
+Use `--no-edit` for scripts. Search returns title, ID, relative path and date.
+Use the second column to connect the permanent note to its source.
 
-## Commands
+```sh
+idea=$(zk search --tag=aws --type=permanent | awk -F '\t' 'NR==1 {print $2}')
+source_id=$(zk search --tag=aws --type=literature | awk -F '\t' 'NR==1 {print $2}')
+zk link "$idea" "$source_id"
+zk links "$idea"
+zk backlinks "$source_id"
+zk show "$idea"
+zk suggest "$idea"
+```
 
-| Command | Behavior |
+Try this in an empty vault. Set `ZK_VAULT` to a separate absolute directory
+to experiment. To keep writing, use `zk open "$idea"`.
+
+## Capture and navigation
+
+| Command | What it does |
 | --- | --- |
-| `zk doctor` | Inspect the host, PATH, vault permissions, and index health without creating files. Installation warnings allow running from a checkout. |
-| `zk doctor --fix` | Create missing directories and initialize or refresh the index. Leaves your shell configuration alone. |
-| `zk new` | Write a note, print its path, and open it on an interactive terminal using VISUAL, EDITOR, or vi. Pass `--no-edit` to skip the editor. |
-| `zk search` | List notes, or combine text, dates, tags, and ID filters. Shows title, ID, relative path and date. |
-| `zk index` | Refresh the index and list tags and subjects with counts. Use `--stats` for totals or `--rebuild` to reparse every note. |
-| `zk tasks` | List checkboxes with file paths and line numbers. Use `--open` or `--done` to filter. |
+| `zk doctor` | Check the installation and index, then scan Markdown for broken links without updating the vault. |
+| `zk doctor --fix` | Create missing directories and refresh the index. Warnings about PATH and broken links are informational. |
+| `zk new` | Create a private timestamped Markdown file with a random permanent ID. Accepts `--title`, `--tags`, `--type` and `--no-edit`. |
+| `zk open ID` / `zk show ID` | Edit the note or print its entire Markdown file. |
+| `zk link FROM TO` | Append one wiki link to the source note. Repeating the same link leaves the file unchanged. |
+| `zk links ID` / `zk backlinks ID` | List outgoing or incoming links. Backlinks also work for a deleted target. |
+| `zk broken` / `zk orphans` | Find absent targets or notes with no connection to another existing note. |
+| `zk random` | Pick a note and print its title, ID, path and date. |
 
-Use `--help` after a command to see its options. Search, tasks and index
-support `--json` for JSON Lines output. Index emits a single summary object.
+Use `zk new --type=NAME` to start with headings and a searchable `type` field.
+Omitting the type gives you a blank note unless you set a default.
 
-### Search
+| Type | Starting sections |
+| --- | --- |
+| `fleeting` | Idea and follow-up |
+| `literature` | Source, key points, interpretation and connections |
+| `permanent` | Claim, reasoning, evidence and connections |
+| `structure` | Overview, linked notes and open questions |
+| `daily` | Priorities, journal and reflection. Each invocation makes a new note. |
+
+## Discovery
+
+```sh
+zk stats
+zk tags
+zk subjects
+zk recent --limit=5
+zk review --limit=3
+zk related "$idea"
+zk suggest "$idea" --limit=5
+zk graph | dot -Tsvg > vault.svg
+```
+
+- `recent` orders by the note date. `review` rotates through an oldest-first
+  list in daily batches at midnight UTC. Future notes are skipped and undated
+  notes are included. The rotation is deterministic and keeps no review history.
+- `related` scores incoming and outgoing links, shared tags, headings,
+  common references and matching terms. `suggest` recommends unlinked notes
+  and new tags, using the title, up to 32,768 body characters and related notes.
+  These commands only report suggestions. Add a link with `zk link` or edit tags
+  with `zk open`. The four commands above with ranked or dated results default
+  to ten rows.
+- `graph` emits Graphviz DOT. Rendering to SVG requires Graphviz. Missing
+  targets have dashed outlines. `zk graph --json` emits one object with
+  `nodes` and `edges`. The graph can expose note titles and IDs.
+- `stats` reports note, tag, subject, link, broken link, orphan and task counts.
+  `tags` and `subjects` list the number of notes per tag and heading.
+- List commands accept `--json` for JSON Lines. Graph, index and stats each
+  return one JSON object. Use `zk COMMAND --help` to see available options.
+
+## Search, index and tasks
 
 ```sh
 zk search aws
 zk search --month october --keys="one, two, three"
 zk search --year=2026 --tag="one, two" --key=apple
 zk search --id="5af332eq3234sdr44" --backlinks
-zk search "object storage" --tag=aws --json
+zk search "object storage" --type=literature --tag=aws --json
+zk index
+zk index --stats
+zk index --rebuild
+zk tasks
 zk tasks --open
+zk tasks --done
 ```
 
-Each keyword or quoted phrase must match the title or body. Each tag must
-match a whole tag, case-insensitive for ASCII. Repeat `--tag` or use commas.
-Dates come from the note's `date` field. A month alone spans all years.
-Use the full month name, three-letter abbreviation, or number from 1 to 12.
-With `--backlinks`, the results are the notes that point to the requested ID.
+Search requires every supplied keyword, phrase and tag. Text searches cover
+titles and bodies. Tags match whole values, ignoring ASCII case. Date filters
+use frontmatter. A month alone spans all years and accepts a full name,
+three-letter abbreviation or number. Tasks include the path and line number.
+Edit the checkbox in the original note to change its status.
 
-### Notes and links
+## Settings and shell completion
+
+`zk config --init` creates a starter JSON file without overwriting an existing
+file. `zk config` prints the effective settings. The default file is
+`~/.config/zk/config.json`. It respects `XDG_CONFIG_HOME` and an explicit
+absolute file path in `ZK_CONFIG`.
+
+```json
+{
+  "vault": "~/nv",
+  "editor": "nvim",
+  "default_type": "fleeting"
+}
+```
+
+`ZK_VAULT` takes precedence over the vault setting. Editor priority is
+`VISUAL`, `EDITOR`, the configured editor and then `vi`. Editor arguments
+such as `code --wait` are supported. Set `default_type` to `null` to disable
+automatic templates.
+
+Choose the command for your interactive shell. For Zsh, initialize completion
+with `compinit` first.
+
+```sh
+source <(zk completion bash)
+source <(zk completion zsh)
+zk completion fish | source
+```
+
+## Local history and file transfers
+
+```sh
+zk git init
+zk git status
+zk git commit -m "Save reading notes"
+zk git log
+```
+
+Git is optional. Configure your Git name and email before committing. These
+commands operate inside the vault's own repository and never push to a remote.
+Commits include visible Markdown paths, including deletions. Attachments and
+unrelated staged changes stay out of the commit. Use Git only in trusted vaults.
+
+```sh
+zk backup "$HOME/vault-backup-01"
+ZK_VAULT="$HOME/restored-nv" zk restore "$HOME/vault-backup-01"
+ZK_VAULT="$HOME/restored-nv" zk doctor --fix
+zk export "$HOME/markdown-copy"
+zk import "$HOME/other-markdown"
+```
+
+- **Backup** copies visible regular files, including attachments, into a new
+  or empty directory. Keep another copy on separate storage. The backup is
+  unencrypted. Its SHA-256 manifest detects accidental changes.
+- **Restore** verifies the manifest before publishing files. Choose a new
+  vault or one with no visible entries. Existing hidden metadata is preserved.
+- **Export** copies just Markdown into a new or empty directory. **Import**
+  adds Markdown after checking paths, UTF-8 and duplicate IDs.
+- All transfers preserve relative paths, skip hidden entries and symlinks,
+  and refuse overlapping roots and overwrites. Close other writers first.
+  A system interruption during final publication may leave a partial copy.
+  Restore again to a fresh directory if that happens.
+
+## Notes and links
 
 A new note's title defaults to its UTC filename, for example
 `20261228T211300.000Z.md`. The ID is generated independently of the name.
@@ -105,14 +240,16 @@ inline or block tag lists. Existing notes without IDs use their relative paths,
 so give them permanent IDs before renaming them. Fenced code remains searchable
 but contributes no tasks, tags, headings, or links.
 
-### Index behavior
+## Index behavior
 
 Search and tasks scan the vault automatically. Each scan reads regular UTF-8
 Markdown files under 64 MiB, skipping hidden paths and symlinked entries.
 Only changed files are reparsed. Deletions, moves and edits are applied in a
 transaction. Duplicate IDs abort the update and identify the conflicting files.
 A missing index is recreated from the notes. The scan still reads every note,
-so its cost grows with total vault size.
+so its cost grows with total vault size. The first sync with v0.1.0 upgrades
+the earlier index and reparses type fields in a transaction. Markdown stays
+unchanged.
 
 ## Embed zk in another Thrawn application
 
@@ -131,5 +268,6 @@ The [package manifest](build.zig.zon) pins
 [Thrawn v0.3.0](https://github.com/chrisbirster/thrawn/releases/tag/v0.3.0)
 and the SQLite 3.54.1 amalgamation. Both are checked by content hash.
 `zig build test` runs unit tests and isolated shell tests of the standalone CLI,
-the nested host command and the symlink entry point. The tests use temporary
+the nested host command, transfers, discovery, settings, Git and the symlink
+entry point. The tests use temporary
 homes and vaults.

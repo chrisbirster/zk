@@ -1,0 +1,85 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version from build.zig.zon without the leading v
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            native: x86_64-linux-musl
+            cross: aarch64-linux-musl
+          - os: macos-15
+            native: aarch64-macos
+            cross: x86_64-macos
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release version
+        shell: bash
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fq ".version = \"$VERSION\"," build.zig.zon
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+      - run: zig fmt --check build.zig build.zig.zon src examples
+      - run: zig build test --summary all
+      - name: Test optimized binary and package both architectures
+        run: |
+          sh scripts/package.sh "$VERSION" "${{ matrix.native }}" "${{ matrix.native }}"
+          sh scripts/package.sh "$VERSION" "${{ matrix.cross }}" "${{ matrix.native }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: dist
+      - name: Verify artifacts and publish the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        shell: bash
+        run: |
+          for target in aarch64-macos x86_64-macos aarch64-linux-musl x86_64-linux-musl; do
+            name="zk-$VERSION-$target"
+            tar -tzf "$name.tar.gz" | grep -Fx "$name/bin/zk"
+          done
+          sha256sum *.tar.gz | tee SHA256SUMS
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --silent 2>/dev/null; then
+            echo "Tag v$VERSION already exists" >&2
+            exit 1
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "zk v$VERSION" --generate-notes \
+            --notes "Download the archive for your CPU and operating system, verify SHA256SUMS, and install bin/zk. See the README for the local Markdown workflow and backup instructions." \
+            *.tar.gz SHA256SUMS

@@ -10,7 +10,13 @@ fn schema(db: Db, allow_create: bool) !void {
         return db.exec(@embedFile("schema.sql"));
     }
     if (id != 1514877745) return error.UnrecognizedIndex;
-    if (try db.scalar("PRAGMA user_version") != 1) return error.UnsupportedIndexVersion;
+    const version = try db.scalar("PRAGMA user_version");
+    if (version == 1) {
+        // Only sync can migrate. It holds a transaction and reparses Markdown,
+        // including any preexisting type fields that v1 did not index.
+        if (allow_create)
+            try db.exec("ALTER TABLE notes ADD COLUMN kind TEXT NOT NULL DEFAULT ''; DELETE FROM notes; PRAGMA user_version=2;");
+    } else if (version != 2) return error.UnsupportedIndexVersion;
 }
 
 pub fn check(db: Db) !void {
@@ -31,7 +37,7 @@ fn unchanged(db: Db, path: Text, fingerprint: i64) !bool {
 
 fn put(db: Db, path: Text, fingerprint: i64, n: note.Note) !void {
     try db.run("DELETE FROM notes WHERE path=?", .{path});
-    try db.run("INSERT INTO notes(path,id,title,date,fingerprint) VALUES (?,?,?,?,?)", .{ path, n.id, n.title, n.date, fingerprint });
+    try db.run("INSERT INTO notes(path,id,title,date,fingerprint,kind) VALUES (?,?,?,?,?,?)", .{ path, n.id, n.title, n.date, fingerprint, n.kind });
     const row = try db.scalar("SELECT last_insert_rowid()");
     try db.run("INSERT INTO docs(rowid,title,body) VALUES (?,?,?)", .{ row, n.title, n.body });
     for (n.tags) |tag| try db.run("INSERT INTO tags VALUES (?,?)", .{ row, tag });
@@ -133,4 +139,28 @@ pub fn tasks(ctx: *th.Context, db: Db) !void {
             try ctx.print("{s}:{d} [{s}] {s}\n", .{ t.path, t.line, if (t.done) "x" else " ", t.text });
         }
     }
+}
+
+test "v1 indexes are invalidated inside the sync transaction, with rollback" {
+    const db = try Db.open(":memory:", false);
+    defer db.close();
+    try schema(db, true);
+    try db.exec(
+        \\PRAGMA foreign_keys=ON;
+        \\ALTER TABLE notes DROP COLUMN kind;
+        \\PRAGMA user_version=1;
+        \\INSERT INTO notes VALUES(1,'a.md','a','A','2026-12-01',32);
+        \\INSERT INTO docs(rowid,title,body) VALUES(1,'A','previous');
+        \\INSERT INTO tags VALUES(1,'previous');
+        \\BEGIN IMMEDIATE;
+    );
+    try schema(db, true);
+    try std.testing.expectEqual(2, try db.scalar("PRAGMA user_version"));
+    try std.testing.expectEqual(0, try db.scalar("SELECT count(kind) FROM notes"));
+    try std.testing.expectEqual(0, try db.scalar("SELECT count(*) FROM docs"));
+    try std.testing.expectEqual(0, try db.scalar("SELECT count(*) FROM tags"));
+    try db.exec("ROLLBACK");
+    try std.testing.expectEqual(1, try db.scalar("PRAGMA user_version"));
+    try std.testing.expectEqual(1, try db.scalar("SELECT count(*) FROM notes"));
+    try check(db);
 }

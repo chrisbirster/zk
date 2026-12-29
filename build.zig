@@ -32,12 +32,14 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run zk").dependOn(&run.step);
 
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = zk }));
-    const smoke = b.addSystemCommand(&.{"sh"});
-    smoke.addFileArg(b.path("tests/smoke.sh"));
-    smoke.addArtifactArg(exe);
     const test_step = b.step("test", "Run unit and isolated CLI tests");
     test_step.dependOn(&tests.step);
-    test_step.dependOn(&smoke.step);
+    for ([_][]const u8{ "smoke", "navigation", "discovery", "transfer", "workflow" }) |suite| {
+        const check = b.addSystemCommand(&.{"sh"});
+        check.addFileArg(b.path(b.fmt("tests/{s}.sh", .{suite})));
+        check.addArtifactArg(exe);
+        test_step.dependOn(&check.step);
+    }
 
     const toolbox = b.addExecutable(.{
         .name = "cb",

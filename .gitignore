@@ -5,3 +5,4 @@ zig-pkg/
 .zk/
 *.sqlite*
 .DS_Store
+dist/
